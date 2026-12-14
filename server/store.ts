@@ -100,15 +100,21 @@ interface LocalDatabase {
   responses: SurveyResponseRecord[];
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const DB_FILE = path.resolve(DATA_DIR, 'survey-db.json');
+function resolveDataDir(): string {
+  const custom = process.env.DATA_DIR?.trim();
+  if (custom) {
+    return path.resolve(custom);
+  }
+  return path.resolve(process.cwd(), 'data');
+}
 
-function ensureConfinedDbPath(): string {
-  const resolved = path.resolve(DB_FILE);
-  if (!resolved.startsWith(DATA_DIR + path.sep)) {
+function ensureConfinedDbPath(): { dataDir: string; dbFile: string } {
+  const dataDir = resolveDataDir();
+  const dbFile = path.resolve(dataDir, 'survey-db.json');
+  if (!dbFile.startsWith(dataDir + path.sep)) {
     throw new Error('Veri dosyası yolu izin verilen dizin dışında.');
   }
-  return resolved;
+  return { dataDir, dbFile };
 }
 
 class SurveyStore {
@@ -144,29 +150,48 @@ class SurveyStore {
   async init(): Promise<void> {
     const mongoUri = process.env.MONGODB_URI?.trim();
     if (mongoUri) {
-      try {
-        await mongoose.connect(mongoUri, {
-          maxPoolSize: 10,
-          minPoolSize: 1,
-          serverSelectionTimeoutMS: 5000,
-          socketTimeoutMS: 30000,
-        });
-        this.mode = 'mongodb';
-        console.log('[AnketMetrik] MongoDB bağlantısı aktif.');
-        return;
-      } catch (err) {
-        console.error('[AnketMetrik] MongoDB bağlantısı kurulamadı, yerel depolamaya geçiliyor:', err);
+      const maxAttempts = 10;
+      let lastError: unknown = null;
+
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        try {
+          await mongoose.connect(mongoUri, {
+            maxPoolSize: 10,
+            minPoolSize: 1,
+            serverSelectionTimeoutMS: 5000,
+            socketTimeoutMS: 30000,
+          });
+          this.mode = 'mongodb';
+          console.log('[AnketMetrik] MongoDB bağlantısı aktif.');
+          return;
+        } catch (err) {
+          lastError = err;
+          const waitMs = Math.min(5000, attempt * 1000);
+          console.warn(
+            `[AnketMetrik] MongoDB bağlantısı bekleniyor (${attempt}/${maxAttempts}), ${waitMs}ms sonra tekrar denenecek...`
+          );
+          if (attempt < maxAttempts) {
+            await new Promise((resolve) => setTimeout(resolve, waitMs));
+          }
+        }
       }
+
+      // Never silently fall back to an empty local store when MONGODB_URI is configured
+      throw new Error(
+        `MongoDB bağlantısı ${maxAttempts} denemede kurulamadı. Veri kaybını önlemek için başlatma durduruldu: ${
+          lastError instanceof Error ? lastError.message : String(lastError)
+        }`
+      );
     }
 
     this.mode = 'file';
-    const filePath = ensureConfinedDbPath();
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
+    const { dataDir, dbFile } = ensureConfinedDbPath();
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
     }
-    if (fs.existsSync(filePath)) {
+    if (fs.existsSync(dbFile)) {
       try {
-        const raw = fs.readFileSync(filePath, 'utf8');
+        const raw = fs.readFileSync(dbFile, 'utf8');
         const parsed = JSON.parse(raw) as Partial<LocalDatabase>;
         this.localDb = {
           adminPasswordHash:
@@ -176,7 +201,15 @@ class SurveyStore {
             : [],
           responses: Array.isArray(parsed.responses) ? parsed.responses : [],
         };
-      } catch {
+      } catch (err) {
+        // Backup corrupted file instead of overwriting user data silently
+        const backupPath = `${dbFile}.corrupt-${Date.now()}`;
+        try {
+          fs.copyFileSync(dbFile, backupPath);
+        } catch {
+          // Ignore backup error
+        }
+        console.error('[AnketMetrik] Yerel veritabanı okunamadı, yedek oluşturuldu:', err);
         this.localDb = { adminPasswordHash: null, surveys: [], responses: [] };
         await this.persistLocalDb();
       }
@@ -184,7 +217,14 @@ class SurveyStore {
       this.localDb = { adminPasswordHash: null, surveys: [], responses: [] };
       await this.persistLocalDb();
     }
-    console.log('[AnketMetrik] Yerel dosya depolama aktif.');
+    console.log(`[AnketMetrik] Yerel kalıcı depolama aktif: ${dbFile}`);
+  }
+
+  async close(): Promise<void> {
+    await this.writeLock;
+    if (this.mode === 'mongodb' && mongoose.connection.readyState !== 0) {
+      await mongoose.disconnect();
+    }
   }
 
   getStorageMode(): 'mongodb' | 'file' {
@@ -193,13 +233,13 @@ class SurveyStore {
 
   private async persistLocalDb(): Promise<void> {
     if (this.mode !== 'file') return;
-    const filePath = ensureConfinedDbPath();
-    const tmpPath = `${filePath}.tmp`;
+    const { dbFile } = ensureConfinedDbPath();
+    const tmpPath = `${dbFile}.tmp`;
     const serialized = JSON.stringify(this.localDb, null, 2);
 
     this.writeLock = this.writeLock.then(async () => {
       await fs.promises.writeFile(tmpPath, serialized, 'utf8');
-      await fs.promises.rename(tmpPath, filePath);
+      await fs.promises.rename(tmpPath, dbFile);
     });
     return this.writeLock;
   }

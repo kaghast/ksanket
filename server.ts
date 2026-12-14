@@ -367,8 +367,27 @@ async function startServer() {
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`[AnketMetrik] Sunucu http://0.0.0.0:${PORT} adresinde hazır.`);
+  });
+
+  const shutdown = async (signal: string) => {
+    console.log(`[AnketMetrik] ${signal} alındı, veriler kaydedilip kapatılıyor...`);
+    httpServer.close(async () => {
+      try {
+        await surveyStore.close();
+      } finally {
+        process.exit(0);
+      }
+    });
+    setTimeout(() => process.exit(1), 8000).unref();
+  };
+
+  process.on('SIGTERM', () => {
+    void shutdown('SIGTERM');
+  });
+  process.on('SIGINT', () => {
+    void shutdown('SIGINT');
   });
 }
 
