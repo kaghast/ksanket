@@ -1,0 +1,6 @@
+{
+  "name": "AnketMetrik — Kurumsal Anket ve Raporlama Platformu",
+  "description": "Bento grid tasarımlı, yüksek performanslı anket oluşturma, yanıtlama, grafiksel analiz ve Excel dışa aktarma platformu.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
