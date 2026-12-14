@@ -14,6 +14,8 @@ export interface SurveyInputPayload {
   collectDemographics: boolean;
   isActive: boolean;
   isFeatured: boolean;
+  showQuestionMap: boolean;
+  completionMessage: string;
   questions: Survey['questions'];
 }
 
@@ -91,7 +93,12 @@ export const api = {
 
   async submitResponse(
     surveyId: string,
-    payload: { sessionId: string; answers: Record<string, AnswerValue>; durationSeconds: number }
+    payload: {
+      sessionId: string;
+      answers: Record<string, AnswerValue>;
+      durationSeconds: number;
+      timezone?: string;
+    }
   ): Promise<{ ok: boolean; responseId: string; submittedAt: string }> {
     const res = await safeFetch(`/api/surveys/${encodeURIComponent(surveyId)}/responses`, {
       method: 'POST',

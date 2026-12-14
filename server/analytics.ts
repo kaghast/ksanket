@@ -7,6 +7,7 @@ import type {
   SurveyAnalytics,
   SurveyQuestion,
   SurveyResponseRecord,
+  TechnicalBreakdown,
 } from '../src/types/survey.ts';
 import { LIKERT_3_LABELS, LIKERT_5_LABELS, QUESTION_TYPE_LABELS } from '../src/types/survey.ts';
 import { safeExcelCell } from './security.ts';
@@ -235,6 +236,30 @@ export function computeSurveyAnalytics(
     };
   }
 
+  const buildMetaStats = (selector: (r: SurveyResponseRecord) => string): OptionStat[] => {
+    const counts = new Map<string, number>();
+    for (const r of responses) {
+      const label = selector(r).trim() || 'Bilinmiyor';
+      counts.set(label, (counts.get(label) ?? 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 15)
+      .map(([label, count]) => ({
+        label,
+        value: label,
+        count,
+        percentage: totalResponses > 0 ? round1((count / totalResponses) * 100) : 0,
+      }));
+  };
+
+  const technical: TechnicalBreakdown = {
+    devices: buildMetaStats((r) => r.meta?.device || 'Bilinmiyor'),
+    browsers: buildMetaStats((r) => r.meta?.browser || 'Bilinmiyor'),
+    operatingSystems: buildMetaStats((r) => r.meta?.os || 'Bilinmiyor'),
+    locations: buildMetaStats((r) => r.meta?.location || 'Bilinmiyor'),
+  };
+
   return {
     survey: { ...survey, responseCount: totalResponses },
     totalResponses,
@@ -242,6 +267,7 @@ export function computeSurveyAnalytics(
     completionRate,
     dailyTrend,
     demographics,
+    technical,
     questions: questionAnalytics,
     recentResponses: responses.slice(0, 200),
   };
@@ -316,18 +342,33 @@ export async function generateSurveyExcelBuffer(
     'Yanıt No',
     'Gönderim Tarihi',
     'Süre (sn)',
+    'Cihaz',
+    'İşletim Sistemi',
+    'Tarayıcı',
+    'IP Adresi',
+    'Lokasyon',
     ...survey.questions.map((q) => q.text.slice(0, 60)),
   ];
   const rawWidths = [
     22,
     22,
     12,
+    14,
+    16,
+    16,
+    18,
+    26,
     ...survey.questions.map((q) => (q.type === 'open_ended' ? 38 : 24)),
   ];
   const rawRows: Array<Array<string | number>> = responses.map((r) => [
     safeExcelCell(r.id),
     new Date(r.submittedAt).toLocaleString('tr-TR'),
     r.durationSeconds ?? 0,
+    safeExcelCell(r.meta?.device || 'Bilinmiyor'),
+    safeExcelCell(r.meta?.os || 'Bilinmiyor'),
+    safeExcelCell(r.meta?.browser || 'Bilinmiyor'),
+    safeExcelCell(r.meta?.ip || 'Bilinmiyor'),
+    safeExcelCell(r.meta?.location || 'Bilinmiyor'),
     ...survey.questions.map((q) => safeExcelCell(formatAnswerDisplay(q, r.answers?.[q.id]))),
   ]);
 
@@ -363,6 +404,30 @@ export async function generateSurveyExcelBuffer(
       rows: demoRows,
     });
   }
+
+  // ---- Sheet 4: Cihaz ve Lokasyon ----
+  const techRows: Array<Array<string | number>> = [];
+  const appendTech = (category: string, items: OptionStat[]) => {
+    for (const item of items) {
+      techRows.push([
+        category,
+        safeExcelCell(item.label),
+        item.count,
+        `${item.percentage}%`,
+      ]);
+    }
+  };
+  appendTech('Cihaz', analytics.technical.devices);
+  appendTech('Tarayıcı', analytics.technical.browsers);
+  appendTech('İşletim Sistemi', analytics.technical.operatingSystems);
+  appendTech('Lokasyon', analytics.technical.locations);
+
+  sheets.push({
+    name: 'Cihaz ve Lokasyon',
+    headers: ['Kategori', 'Değer', 'Katılımcı Sayısı', 'Oran (%)'],
+    columnWidths: [20, 32, 18, 14],
+    rows: techRows,
+  });
 
   return buildXlsxWorkbook(sheets);
 }

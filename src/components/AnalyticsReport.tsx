@@ -62,6 +62,22 @@ export function AnalyticsReport({
     if (!q) return analytics.recentResponses;
     return analytics.recentResponses.filter((r) => {
       if (r.id.toLocaleLowerCase('tr-TR').includes(q)) return true;
+      const metaFields = [
+        r.meta?.ip,
+        r.meta?.location,
+        r.meta?.device,
+        r.meta?.os,
+        r.meta?.browser,
+      ];
+      if (
+        metaFields.some((m) =>
+          String(m ?? '')
+            .toLocaleLowerCase('tr-TR')
+            .includes(q)
+        )
+      ) {
+        return true;
+      }
       return Object.values(r.answers).some((v) =>
         String(v ?? '')
           .toLocaleLowerCase('tr-TR')
@@ -350,6 +366,128 @@ export function AnalyticsReport({
             )}
           </div>
 
+          {/* Participant Device, Browser, OS & Location Bento Grid */}
+          {analytics.technical && (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-4">
+              {/* Device Breakdown */}
+              <section className="lg:col-span-4 bg-white border border-[#E2E5EB] rounded-xl p-6">
+                <h2 className="text-sm font-semibold text-[#111827]">Cihaz Dağılımı</h2>
+                <p className="text-xs text-[#6B7280] mt-0.5">Katılımcı cihaz türleri</p>
+                <div className="mt-4 space-y-2.5">
+                  {analytics.technical.devices.map((item) => (
+                    <div key={item.label} className="space-y-1">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-[#111827] font-medium">{item.label}</span>
+                        <span className="font-mono tabular-nums text-[#4B5563]">
+                          {item.count} (%{item.percentage})
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 bg-[#EAECEF] rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-[#1E3A5F]"
+                          style={{ width: `${item.percentage}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                {analytics.technical.operatingSystems.length > 0 && (
+                  <div className="mt-5 pt-4 border-t border-[#ECEEF2]">
+                    <p className="text-xs font-medium text-[#4B5563] mb-2">İşletim Sistemi</p>
+                    <div className="space-y-1.5">
+                      {analytics.technical.operatingSystems.slice(0, 5).map((item) => (
+                        <div key={item.label} className="flex items-center justify-between text-xs">
+                          <span className="text-[#374151]">{item.label}</span>
+                          <span className="font-mono tabular-nums text-[#111827]">
+                            {item.count} (%{item.percentage})
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {/* Browser Breakdown */}
+              <section className="lg:col-span-4 bg-white border border-[#E2E5EB] rounded-xl p-6">
+                <h2 className="text-sm font-semibold text-[#111827]">Tarayıcı Dağılımı</h2>
+                <p className="text-xs text-[#6B7280] mt-0.5">Kullanılan web tarayıcıları</p>
+                <div className="mt-4 h-44 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={analytics.technical.browsers.slice(0, 6)}
+                      margin={{ top: 6, right: 6, left: -24, bottom: 0 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#ECEEF2" vertical={false} />
+                      <XAxis
+                        dataKey="label"
+                        tick={{ fontSize: 11, fill: '#4B5563' }}
+                        axisLine={{ stroke: '#E2E5EB' }}
+                        tickLine={false}
+                      />
+                      <YAxis
+                        allowDecimals={false}
+                        tick={{ fontSize: 11, fill: '#6B7280' }}
+                        axisLine={false}
+                        tickLine={false}
+                      />
+                      <Tooltip
+                        formatter={(value) => [`${value} katılımcı`, 'Adet']}
+                        contentStyle={{
+                          backgroundColor: '#FFFFFF',
+                          borderColor: '#E2E5EB',
+                          borderRadius: '8px',
+                          fontSize: '12px',
+                        }}
+                      />
+                      <Bar dataKey="count" fill="#3B5B82" radius={[4, 4, 0, 0]} maxBarSize={32} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="mt-3 pt-3 border-t border-[#ECEEF2] space-y-1.5">
+                  {analytics.technical.browsers.slice(0, 5).map((item) => (
+                    <div key={item.label} className="flex items-center justify-between text-xs">
+                      <span className="text-[#374151]">{item.label}</span>
+                      <span className="font-mono tabular-nums text-[#111827]">
+                        {item.count} (%{item.percentage})
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              {/* Location Breakdown */}
+              <section className="md:col-span-2 lg:col-span-4 bg-white border border-[#E2E5EB] rounded-xl p-6">
+                <h2 className="text-sm font-semibold text-[#111827]">Lokasyon Dağılımı</h2>
+                <p className="text-xs text-[#6B7280] mt-0.5">Şehir ve ülke bazlı katılım</p>
+                <div className="mt-4 overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="text-[#6B7280] border-b border-[#ECEEF2]">
+                        <th className="py-1.5 text-left font-medium">Lokasyon</th>
+                        <th className="py-1.5 text-right font-medium">Adet</th>
+                        <th className="py-1.5 text-right font-medium">Oran</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F3F4F6]">
+                      {analytics.technical.locations.slice(0, 8).map((loc) => (
+                        <tr key={loc.label}>
+                          <td className="py-2 text-[#111827] pr-2">{loc.label}</td>
+                          <td className="py-2 text-right font-mono tabular-nums text-[#374151]">
+                            {loc.count}
+                          </td>
+                          <td className="py-2 text-right font-mono tabular-nums text-[#1E3A5F] font-medium">
+                            %{loc.percentage}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
+          )}
+
           {/* Per-Question Analytics Bento Grid */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             {analytics.questions.map((qa, idx) => {
@@ -494,6 +632,10 @@ export function AnalyticsReport({
                 <tr className="bg-[#F8F9FB] border-b border-[#E2E5EB] text-[#4B5563]">
                   <th className="py-3 px-4 font-semibold whitespace-nowrap">Tarih</th>
                   <th className="py-3 px-4 font-semibold whitespace-nowrap text-right">Süre</th>
+                  <th className="py-3 px-4 font-semibold whitespace-nowrap">Cihaz / OS</th>
+                  <th className="py-3 px-4 font-semibold whitespace-nowrap">Tarayıcı</th>
+                  <th className="py-3 px-4 font-semibold whitespace-nowrap">IP Adresi</th>
+                  <th className="py-3 px-4 font-semibold whitespace-nowrap">Lokasyon</th>
                   {survey.questions.map((q, idx) => (
                     <th key={q.id} className="py-3 px-4 font-semibold min-w-[160px]">
                       <span className="font-mono text-[#6B7280] mr-1">S{idx + 1}.</span>
@@ -513,6 +655,18 @@ export function AnalyticsReport({
                     </td>
                     <td className="py-3 px-4 font-mono tabular-nums text-right text-[#4B5563] whitespace-nowrap">
                       {r.durationSeconds} sn
+                    </td>
+                    <td className="py-3 px-4 text-[#111827] whitespace-nowrap">
+                      {r.meta?.device || '—'} · {r.meta?.os || '—'}
+                    </td>
+                    <td className="py-3 px-4 text-[#374151] whitespace-nowrap">
+                      {r.meta?.browser || '—'}
+                    </td>
+                    <td className="py-3 px-4 font-mono tabular-nums text-[#4B5563] whitespace-nowrap">
+                      {r.meta?.ip || '—'}
+                    </td>
+                    <td className="py-3 px-4 text-[#111827] whitespace-nowrap">
+                      {r.meta?.location || '—'}
                     </td>
                     {survey.questions.map((q) => (
                       <td key={q.id} className="py-3 px-4 text-[#111827] align-top">

@@ -18,6 +18,7 @@ import {
   verifyPassword,
   verifySessionToken,
 } from './server/security.ts';
+import { collectParticipantMeta } from './server/clientMeta.ts';
 import { surveyStore } from './server/store.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -213,11 +214,14 @@ async function startServer() {
           ? req.body.durationSeconds
           : 0;
 
+      const participantMeta = await collectParticipantMeta(req, req.body?.timezone);
+
       const saved = await surveyStore.addResponse(
         survey.id,
         sessionId,
         validated.answers,
-        durationSeconds
+        durationSeconds,
+        participantMeta
       );
       res.status(201).json({ ok: true, responseId: saved.id, submittedAt: saved.submittedAt });
     } catch {

@@ -84,6 +84,10 @@ export function SurveyBuilder({
   );
   const [isActive, setIsActive] = useState(initialSurvey?.isActive ?? true);
   const [isFeatured, setIsFeatured] = useState(initialSurvey?.isFeatured ?? false);
+  const [showQuestionMap, setShowQuestionMap] = useState(initialSurvey?.showQuestionMap ?? false);
+  const [completionMessage, setCompletionMessage] = useState(
+    initialSurvey?.completionMessage ?? ''
+  );
   const [collectDemographics, setCollectDemographics] = useState(
     initialSurvey?.collectDemographics ?? false
   );
@@ -107,6 +111,8 @@ export function SurveyBuilder({
       collectDemographics,
       isActive,
       isFeatured,
+      showQuestionMap,
+      completionMessage: completionMessage.trim(),
       questions: questions.map((q, idx) => ({
         ...q,
         text: q.text.trim() || `${idx + 1}. Soru (Taslak)`,
@@ -128,6 +134,8 @@ export function SurveyBuilder({
       collectDemographics,
       isActive,
       isFeatured,
+      showQuestionMap,
+      completionMessage,
       questions,
     ]
   );
@@ -274,6 +282,8 @@ export function SurveyBuilder({
       collectDemographics,
       isActive,
       isFeatured,
+      showQuestionMap,
+      completionMessage: completionMessage.trim(),
       questions: questions.map((q) => ({
         ...q,
         text: q.text.trim(),
@@ -416,6 +426,24 @@ export function SurveyBuilder({
               className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#E2E5EB] rounded-lg text-[#111827] focus:border-[#1E3A5F] focus:outline-none resize-y"
             />
           </div>
+
+          <div>
+            <label
+              htmlFor="survey-completion-message"
+              className="block text-xs font-medium text-[#374151] mb-1.5"
+            >
+              Anket Sonu Mesajı
+            </label>
+            <textarea
+              id="survey-completion-message"
+              rows={2}
+              maxLength={1000}
+              value={completionMessage}
+              onChange={(e) => setCompletionMessage(e.target.value)}
+              placeholder="Katılımınız için teşekkür ederiz. Yanıtlarınız başarıyla kaydedildi."
+              className="w-full px-3.5 py-2.5 text-sm bg-white border border-[#E2E5EB] rounded-lg text-[#111827] focus:border-[#1E3A5F] focus:outline-none resize-y"
+            />
+          </div>
         </section>
 
         {/* Validity & Demographics Bento Tile (5 cols) */}
@@ -523,6 +551,24 @@ export function SurveyBuilder({
                   className="w-4 h-4 accent-[#1E3A5F]"
                 />
                 Öne Çıkar
+              </label>
+            </div>
+
+            <div className="flex items-center justify-between">
+              <div>
+                <span className="text-xs font-medium text-[#374151] block">Soru Haritası</span>
+                <span className="text-[11px] text-[#6B7280]">
+                  Alt çubukta sabit soru geçişi göster
+                </span>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs text-[#111827] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={showQuestionMap}
+                  onChange={(e) => setShowQuestionMap(e.target.checked)}
+                  className="w-4 h-4 accent-[#1E3A5F]"
+                />
+                Göster
               </label>
             </div>
           </div>

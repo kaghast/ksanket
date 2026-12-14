@@ -4,6 +4,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type {
   AnswerValue,
+  ParticipantMeta,
   Survey,
   SurveyQuestion,
   SurveyResponseRecord,
@@ -19,6 +20,8 @@ interface SurveyRow {
   collect_demographics: number;
   is_active: number;
   is_featured: number;
+  show_question_map: number;
+  completion_message: string;
   questions_json: string;
   created_at: string;
   updated_at: string;
@@ -30,6 +33,7 @@ interface ResponseRow {
   survey_id: string;
   session_id: string;
   answers_json: string;
+  meta_json: string;
   duration_seconds: number;
   submitted_at: string;
 }
@@ -69,6 +73,8 @@ function mapSurveyRow(row: SurveyRow): Survey {
     collectDemographics: Boolean(row.collect_demographics),
     isActive: Boolean(row.is_active),
     isFeatured: Boolean(row.is_featured),
+    showQuestionMap: Boolean(row.show_question_map),
+    completionMessage: typeof row.completion_message === 'string' ? row.completion_message : '',
     questions,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -87,6 +93,18 @@ function mapResponseRow(row: ResponseRow): SurveyResponseRecord {
     answers = {};
   }
 
+  let meta: ParticipantMeta | undefined;
+  try {
+    if (row.meta_json) {
+      const parsedMeta = JSON.parse(row.meta_json);
+      if (parsedMeta && typeof parsedMeta === 'object' && !Array.isArray(parsedMeta)) {
+        meta = parsedMeta as ParticipantMeta;
+      }
+    }
+  } catch {
+    meta = undefined;
+  }
+
   return {
     id: row.id,
     surveyId: row.survey_id,
@@ -94,7 +112,15 @@ function mapResponseRow(row: ResponseRow): SurveyResponseRecord {
     answers,
     durationSeconds: row.duration_seconds ?? 0,
     submittedAt: row.submitted_at,
+    meta,
   };
+}
+
+function ensureColumn(db: DatabaseSync, table: string, column: string, definition: string): void {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
 }
 
 class SurveyStore {
@@ -154,6 +180,8 @@ class SurveyStore {
         collect_demographics INTEGER NOT NULL DEFAULT 0,
         is_active INTEGER NOT NULL DEFAULT 1,
         is_featured INTEGER NOT NULL DEFAULT 0,
+        show_question_map INTEGER NOT NULL DEFAULT 0,
+        completion_message TEXT NOT NULL DEFAULT '',
         questions_json TEXT NOT NULL,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL
@@ -164,6 +192,7 @@ class SurveyStore {
         survey_id TEXT NOT NULL,
         session_id TEXT NOT NULL,
         answers_json TEXT NOT NULL,
+        meta_json TEXT NOT NULL DEFAULT '{}',
         duration_seconds INTEGER NOT NULL DEFAULT 0,
         submitted_at TEXT NOT NULL,
         FOREIGN KEY (survey_id) REFERENCES surveys(id) ON DELETE CASCADE
@@ -175,6 +204,11 @@ class SurveyStore {
       CREATE INDEX IF NOT EXISTS idx_responses_survey_time
         ON responses (survey_id, submitted_at DESC);
     `);
+
+    // Safe non-destructive schema migrations for existing SQLite databases on Coolify
+    ensureColumn(db, 'surveys', 'show_question_map', 'INTEGER NOT NULL DEFAULT 0');
+    ensureColumn(db, 'surveys', 'completion_message', "TEXT NOT NULL DEFAULT ''");
+    ensureColumn(db, 'responses', 'meta_json', "TEXT NOT NULL DEFAULT '{}'");
 
     this.db = db;
     console.log(`[AnketMetrik] SQLite veritabanı hazır: ${dbFile}`);
@@ -223,7 +257,6 @@ class SurveyStore {
     return new Date(survey.expiresAt).getTime() < Date.now();
   }
 
-  // Public homepage lists ONLY active, non-expired surveys marked as featured (is_featured = 1)
   async listPublicSurveys(): Promise<Survey[]> {
     const cached = this.getCached<Survey[]>('public:surveys');
     if (cached) return cached;
@@ -295,8 +328,9 @@ class SurveyStore {
       INSERT INTO surveys (
         id, title, description, is_permanent, expires_at,
         collect_demographics, is_active, is_featured,
+        show_question_map, completion_message,
         questions_json, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `
     ).run(
       id,
@@ -307,6 +341,8 @@ class SurveyStore {
       input.collectDemographics ? 1 : 0,
       input.isActive ? 1 : 0,
       input.isFeatured ? 1 : 0,
+      input.showQuestionMap ? 1 : 0,
+      input.completionMessage,
       JSON.stringify(input.questions),
       now,
       now
@@ -322,6 +358,8 @@ class SurveyStore {
       collectDemographics: input.collectDemographics,
       isActive: input.isActive,
       isFeatured: input.isFeatured,
+      showQuestionMap: input.showQuestionMap,
+      completionMessage: input.completionMessage,
       questions: input.questions as SurveyQuestion[],
       createdAt: now,
       updatedAt: now,
@@ -344,6 +382,8 @@ class SurveyStore {
             collect_demographics = ?,
             is_active = ?,
             is_featured = ?,
+            show_question_map = ?,
+            completion_message = ?,
             questions_json = ?,
             updated_at = ?
         WHERE id = ?
@@ -357,6 +397,8 @@ class SurveyStore {
         input.collectDemographics ? 1 : 0,
         input.isActive ? 1 : 0,
         input.isFeatured ? 1 : 0,
+        input.showQuestionMap ? 1 : 0,
+        input.completionMessage,
         JSON.stringify(input.questions),
         now,
         id
@@ -381,7 +423,8 @@ class SurveyStore {
     surveyId: string,
     sessionId: string,
     answers: Record<string, AnswerValue>,
-    durationSeconds: number
+    durationSeconds: number,
+    meta?: ParticipantMeta
   ): Promise<SurveyResponseRecord> {
     const db = this.requireDb();
     const id = `resp_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
@@ -391,10 +434,18 @@ class SurveyStore {
     db.prepare(
       `
       INSERT INTO responses (
-        id, survey_id, session_id, answers_json, duration_seconds, submitted_at
-      ) VALUES (?, ?, ?, ?, ?, ?)
+        id, survey_id, session_id, answers_json, meta_json, duration_seconds, submitted_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?)
       `
-    ).run(id, surveyId, sessionId, JSON.stringify(answers), cleanDuration, submittedAt);
+    ).run(
+      id,
+      surveyId,
+      sessionId,
+      JSON.stringify(answers),
+      JSON.stringify(meta ?? {}),
+      cleanDuration,
+      submittedAt
+    );
 
     this.invalidateCache();
     return {
@@ -404,6 +455,7 @@ class SurveyStore {
       answers,
       durationSeconds: cleanDuration,
       submittedAt,
+      meta,
     };
   }
 
@@ -412,7 +464,7 @@ class SurveyStore {
     const rows = db
       .prepare(
         `
-        SELECT id, survey_id, session_id, answers_json, duration_seconds, submitted_at
+        SELECT id, survey_id, session_id, answers_json, meta_json, duration_seconds, submitted_at
         FROM responses
         WHERE survey_id = ?
         ORDER BY submitted_at DESC

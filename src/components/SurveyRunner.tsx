@@ -1,11 +1,10 @@
-import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
   Check,
   CheckCircle2,
   RotateCcw,
-  Save,
   Star,
 } from 'lucide-react';
 import type { AnswerValue, Survey, SurveyQuestion } from '../types/survey';
@@ -32,6 +31,76 @@ interface QuestionInputProps {
   value: AnswerValue;
   onChange: (value: AnswerValue) => void;
 }
+
+// Static sticky header block — stays unchanged at top while questions transition underneath
+const StickySurveyHeader = memo(function StickySurveyHeader({
+  title,
+  description,
+  completedPercent,
+  remainingPercent,
+  currentStep,
+  totalSteps,
+  previewMode,
+  savedFeedback,
+  onSaveAndExit,
+}: {
+  title: string;
+  description: string;
+  completedPercent: number;
+  remainingPercent: number;
+  currentStep: number;
+  totalSteps: number;
+  previewMode: boolean;
+  savedFeedback: boolean;
+  onSaveAndExit: () => void;
+}) {
+  return (
+    <header className="sticky top-0 z-20 bg-white border border-[#E2E5EB] rounded-xl px-5 sm:px-7 py-4 sm:py-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <button
+          type="button"
+          onClick={onSaveAndExit}
+          className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-medium text-[#4B5563] hover:text-[#111827] transition-colors cursor-pointer"
+        >
+          <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+          {previewMode
+            ? 'Tasarıma Dön'
+            : savedFeedback
+              ? 'İlerleme kaydedildi...'
+              : 'Kaydet ve Çık'}
+        </button>
+
+        <div className="flex items-center gap-2 text-xs font-mono tabular-nums text-[#4B5563]">
+          <span>
+            {currentStep} / {totalSteps}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className="font-semibold text-[#1E3A5F]">%{remainingPercent} kaldı</span>
+        </div>
+      </div>
+
+      <div className="mt-3">
+        <h1 className="text-lg sm:text-xl font-semibold text-[#111827] leading-snug">{title}</h1>
+        {description && (
+          <p className="mt-1 text-xs sm:text-sm text-[#4B5563] leading-relaxed">{description}</p>
+        )}
+      </div>
+
+      <div
+        className="mt-4 w-full h-1.5 bg-[#EAECEF] rounded-full overflow-hidden"
+        role="progressbar"
+        aria-valuenow={completedPercent}
+        aria-valuemin={0}
+        aria-valuemax={100}
+      >
+        <div
+          className="h-full bg-[#1E3A5F] transition-all duration-200"
+          style={{ width: `${completedPercent}%` }}
+        />
+      </div>
+    </header>
+  );
+});
 
 // Memoized question renderer so questions never flicker, reset, or re-fetch during navigation
 const QuestionInput = memo(function QuestionInput({
@@ -317,15 +386,13 @@ export function SurveyRunner({
   onExit,
   onSubmitted,
 }: SurveyRunnerProps) {
-  // Initialize state ONCE from saved draft (disabled in previewMode)
   const initialDraft = useMemo(
     () => (previewMode ? null : loadSurveyDraft(survey.id)),
     [survey.id, previewMode]
   );
   const [resumedNotice, setResumedNotice] = useState<boolean>(() =>
     Boolean(
-      initialDraft &&
-        Object.values(initialDraft.answers).some((v) => isValueAnswered(v))
+      initialDraft && Object.values(initialDraft.answers).some((v) => isValueAnswered(v))
     )
   );
   const [answers, setAnswers] = useState<Record<string, AnswerValue>>(
@@ -346,7 +413,7 @@ export function SurveyRunner({
   const currentQuestion = survey.questions[currentIndex];
   const progress = useMemo(() => calculateProgress(survey, answers), [survey, answers]);
 
-  // Persist draft automatically on every answer or step change (disabled in previewMode)
+  // Auto-save progress to localStorage silently (disabled in previewMode)
   useEffect(() => {
     if (previewMode || submittedAt) return;
     saveSurveyDraft({
@@ -400,7 +467,7 @@ export function SurveyRunner({
     setErrorMessage(null);
   };
 
-  const handleSaveAndExit = () => {
+  const handleSaveAndExit = useCallback(() => {
     if (previewMode) {
       onExit();
       return;
@@ -417,10 +484,9 @@ export function SurveyRunner({
     setTimeout(() => {
       onExit();
     }, 220);
-  };
+  }, [previewMode, onExit, survey.id, answers, currentIndex]);
 
   const handleSubmit = async () => {
-    // Check all required questions before sending
     const firstMissingIndex = survey.questions.findIndex(
       (q) => q.required && !isValueAnswered(answers[q.id])
     );
@@ -444,10 +510,18 @@ export function SurveyRunner({
         1,
         Math.round((Date.now() - startedAtRef.current) / 1000)
       );
+      let timezone: string | undefined;
+      try {
+        timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      } catch {
+        timezone = undefined;
+      }
+
       const result = await api.submitResponse(survey.id, {
         sessionId: sessionIdRef.current,
         answers,
         durationSeconds,
+        timezone,
       });
       clearSurveyDraft(survey.id);
       setSubmittedAt(result.submittedAt);
@@ -461,6 +535,10 @@ export function SurveyRunner({
     }
   };
 
+  const customCompletionText =
+    survey.completionMessage?.trim() ||
+    `"${survey.title}" anketine katılımınız için teşekkür ederiz. Yanıtlarınız başarıyla kaydedildi.`;
+
   if (submittedAt) {
     return (
       <div className="max-w-2xl mx-auto bg-white border border-[#E2E5EB] rounded-xl p-8 sm:p-10 text-center">
@@ -468,17 +546,15 @@ export function SurveyRunner({
           <CheckCircle2 className="w-6 h-6" aria-hidden="true" />
         </div>
         <h2 className="mt-4 text-2xl font-semibold text-[#111827]">
-          {previewMode ? 'Ön İzleme Tamamlandı' : 'Yanıtınız Başarıyla Kaydedildi'}
+          {previewMode ? 'Ön İzleme · Anket Sonu Ekranı' : 'Yanıtınız Kaydedildi'}
         </h2>
-        <p className="mt-2 text-sm text-[#4B5563] leading-relaxed">
-          {previewMode
-            ? 'Katılımcılar anketi tamamladığında bu onay ekranını görecektir. Ön izleme yanıtları veritabanına kaydedilmez.'
-            : `"${survey.title}" anketine katılımınız için teşekkür ederiz. Verileriniz raporlama sistemine aktarıldı.`}
+        <p className="mt-3 text-sm sm:text-base text-[#374151] leading-relaxed whitespace-pre-line">
+          {customCompletionText}
         </p>
-        <p className="mt-3 text-xs font-mono tabular-nums text-[#6B7280]">
+        <p className="mt-4 text-xs font-mono tabular-nums text-[#6B7280]">
           {previewMode
-            ? 'Ön izleme oturumu'
-            : `Kayıt zamanı: ${new Date(submittedAt).toLocaleString('tr-TR')}`}
+            ? 'Ön izleme oturumu (yanıtlar kaydedilmez)'
+            : new Date(submittedAt).toLocaleString('tr-TR')}
         </p>
         <div className="mt-8 flex items-center justify-center gap-3">
           {previewMode && (
@@ -509,14 +585,12 @@ export function SurveyRunner({
   const isLastStep = currentIndex === survey.questions.length - 1;
 
   return (
-    <div className="space-y-4">
+    <div className={`max-w-3xl mx-auto space-y-4 ${survey.showQuestionMap ? 'pb-24' : ''}`}>
       {previewMode && (
-        <div className="bg-white border border-[#1E3A5F] rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="bg-white border border-[#1E3A5F] rounded-xl px-5 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="text-xs sm:text-sm text-[#111827]">
-            <span className="font-semibold text-[#1E3A5F]">Katılımcı Ön İzleme Modu</span>
-            <span className="text-[#6B7280] ml-2">
-              Katılımcıların göreceği gerçek ekran. Verilen yanıtlar kaydedilmez.
-            </span>
+            <span className="font-semibold text-[#1E3A5F]">Katılımcı Ön İzleme</span>
+            <span className="text-[#6B7280] ml-2">Verilen yanıtlar kaydedilmez.</span>
           </div>
           <button
             type="button"
@@ -528,62 +602,24 @@ export function SurveyRunner({
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-      {/* Main Question Bento Canvas (8 columns) */}
-      <section className="lg:col-span-8 bg-white border border-[#E2E5EB] rounded-xl p-6 sm:p-8">
-        {/* Top Context Row */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-5 border-b border-[#ECEEF2]">
-          <button
-            type="button"
-            onClick={handleSaveAndExit}
-            className="inline-flex items-center gap-1.5 text-sm font-medium text-[#4B5563] hover:text-[#111827] transition-colors cursor-pointer"
-          >
-            <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-            {previewMode
-              ? 'Tasarıma Dön'
-              : savedFeedback
-                ? 'İlerleme kaydedildi...'
-                : 'Kaydet ve Çık'}
-          </button>
+      {/* Fixed/Sticky Survey Header — Does not reset when questions change */}
+      <StickySurveyHeader
+        title={survey.title}
+        description={survey.description}
+        completedPercent={progress.completedPercent}
+        remainingPercent={progress.remainingPercent}
+        currentStep={currentIndex + 1}
+        totalSteps={survey.questions.length}
+        previewMode={previewMode}
+        savedFeedback={savedFeedback}
+        onSaveAndExit={handleSaveAndExit}
+      />
 
-          <div className="flex items-center gap-2 text-xs font-mono tabular-nums text-[#4B5563]">
-            <span>
-              Soru {currentIndex + 1} / {survey.questions.length}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="font-semibold text-[#1E3A5F]">%{progress.remainingPercent} kaldı</span>
-          </div>
-        </div>
-
-        {/* Remaining / Completed Progress Bar */}
-        <div className="mt-5">
-          <div className="flex items-center justify-between text-xs font-mono tabular-nums mb-1.5">
-            <span className="text-[#111827] font-medium">
-              %{progress.completedPercent} tamamlandı
-            </span>
-            <span className="text-[#6B7280]">
-              %{progress.remainingPercent} kaldı ({progress.answeredCount}/{progress.totalCount})
-            </span>
-          </div>
-          <div
-            className="w-full h-2 bg-[#EAECEF] rounded-full overflow-hidden"
-            role="progressbar"
-            aria-valuenow={progress.completedPercent}
-            aria-valuemin={0}
-            aria-valuemax={100}
-          >
-            <div
-              className="h-full bg-[#1E3A5F] transition-all duration-200"
-              style={{ width: `${progress.completedPercent}%` }}
-            />
-          </div>
-        </div>
-
+      {/* Focused Single-Column Question Card */}
+      <section className="bg-white border border-[#E2E5EB] rounded-xl p-6 sm:p-8">
         {resumedNotice && (
-          <div className="mt-5 px-4 py-3 rounded-lg bg-[#F8F9FB] border border-[#E2E5EB] flex flex-wrap items-center justify-between gap-2 text-xs text-[#4B5563]">
-            <span>
-              Önceki oturumunuzdaki yanıtlar yüklendi. Kaldığınız yerden devam edebilirsiniz.
-            </span>
+          <div className="mb-6 px-4 py-3 rounded-lg bg-[#F8F9FB] border border-[#E2E5EB] flex flex-wrap items-center justify-between gap-2 text-xs text-[#4B5563]">
+            <span>Önceki oturumunuzdaki yanıtlar yüklendi.</span>
             <button
               type="button"
               onClick={handleReset}
@@ -595,9 +631,8 @@ export function SurveyRunner({
           </div>
         )}
 
-        {/* Active Question Area */}
         {currentQuestion && (
-          <div className="mt-7">
+          <div>
             <div className="flex flex-wrap items-center gap-2 text-xs text-[#6B7280] font-mono">
               {currentQuestion.isDemographic && (
                 <>
@@ -637,7 +672,6 @@ export function SurveyRunner({
           </div>
         )}
 
-        {/* Navigation Footer */}
         <div className="mt-8 pt-5 border-t border-[#ECEEF2] flex items-center justify-between gap-3">
           <button
             type="button"
@@ -672,64 +706,45 @@ export function SurveyRunner({
         </div>
       </section>
 
-      {/* Right Bento Sidebar (4 columns): Survey Info + Step Map */}
-      <aside className="lg:col-span-4 space-y-4">
-        <div className="bg-white border border-[#E2E5EB] rounded-xl p-5">
-          <p className="text-xs font-mono text-[#6B7280]">Aktif Anket</p>
-          <h3 className="mt-1.5 text-base font-semibold text-[#111827]">{survey.title}</h3>
-          {survey.description && (
-            <p className="mt-2 text-xs text-[#4B5563] leading-relaxed">{survey.description}</p>
-          )}
-          <div className="mt-4 pt-4 border-t border-[#ECEEF2] flex items-center justify-between text-xs text-[#6B7280]">
-            <span className="inline-flex items-center gap-1.5">
-              <Save className="w-3.5 h-3.5 text-[#15803D]" aria-hidden="true" />
-              Otomatik kayıt açık
+      {/* Fixed Bottom Question Map Footer — Rendered ONLY if enabled by Admin */}
+      {survey.showQuestionMap && (
+        <nav
+          aria-label="Soru haritası"
+          className="fixed bottom-0 inset-x-0 z-30 bg-white border-t border-[#E2E5EB]"
+        >
+          <div className="max-w-3xl mx-auto px-4 sm:px-6 py-2.5 flex items-center gap-3">
+            <span className="text-xs font-mono tabular-nums text-[#6B7280] whitespace-nowrap shrink-0">
+              Sorular ({progress.answeredCount}/{progress.totalCount})
             </span>
-            <span className="font-mono tabular-nums text-[#111827] font-medium">
-              %{progress.remainingPercent} kaldı
-            </span>
+            <div className="flex items-center gap-1.5 overflow-x-auto py-0.5">
+              {survey.questions.map((q, idx) => {
+                const answered = isValueAnswered(answers[q.id]);
+                const active = idx === currentIndex;
+                return (
+                  <button
+                    key={q.id}
+                    type="button"
+                    onClick={() => {
+                      setErrorMessage(null);
+                      setCurrentIndex(idx);
+                    }}
+                    title={`${idx + 1}. ${q.text}`}
+                    className={`min-w-[36px] h-9 px-2 rounded-md text-xs font-mono tabular-nums font-medium border transition-colors shrink-0 cursor-pointer ${
+                      active
+                        ? 'bg-[#1E3A5F] border-[#1E3A5F] text-white'
+                        : answered
+                          ? 'bg-[#EEF2F7] border-[#CBD5E1] text-[#1E3A5F]'
+                          : 'bg-white border-[#E2E5EB] text-[#4B5563] hover:border-[#9CA3AF]'
+                    }`}
+                  >
+                    {idx + 1}
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
-
-        <div className="bg-white border border-[#E2E5EB] rounded-xl p-5">
-          <div className="flex items-center justify-between mb-3">
-            <p className="text-xs font-semibold text-[#111827]">Soru Haritası</p>
-            <span className="text-xs font-mono tabular-nums text-[#6B7280]">
-              {progress.answeredCount}/{progress.totalCount}
-            </span>
-          </div>
-          <div className="grid grid-cols-5 sm:grid-cols-6 lg:grid-cols-5 gap-2">
-            {survey.questions.map((q, idx) => {
-              const answered = isValueAnswered(answers[q.id]);
-              const active = idx === currentIndex;
-              return (
-                <button
-                  key={q.id}
-                  type="button"
-                  onClick={() => {
-                    setErrorMessage(null);
-                    setCurrentIndex(idx);
-                  }}
-                  title={`${idx + 1}. ${q.text}`}
-                  className={`h-9 rounded-md text-xs font-mono tabular-nums font-medium border transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#1E3A5F] border-[#1E3A5F] text-white'
-                      : answered
-                        ? 'bg-[#EEF2F7] border-[#CBD5E1] text-[#1E3A5F]'
-                        : 'bg-white border-[#E2E5EB] text-[#4B5563] hover:border-[#9CA3AF]'
-                  }`}
-                >
-                  {idx + 1}
-                </button>
-              );
-            })}
-          </div>
-          <p className="mt-3 text-xs text-[#6B7280]">
-            Sorular arasında geçiş yaparken yanıtlarınız kaybolmaz.
-          </p>
-        </div>
-      </aside>
-      </div>
+        </nav>
+      )}
     </div>
   );
 }

@@ -183,6 +183,8 @@ export interface ValidatedSurveyInput {
   collectDemographics: boolean;
   isActive: boolean;
   isFeatured: boolean;
+  showQuestionMap: boolean;
+  completionMessage: string;
   questions: SurveyQuestion[];
 }
 
@@ -219,6 +221,8 @@ export function validateSurveyPayload(
   const collectDemographics = Boolean(raw.collectDemographics);
   const isActive = raw.isActive === undefined ? true : Boolean(raw.isActive);
   const isFeatured = Boolean(raw.isFeatured);
+  const showQuestionMap = Boolean(raw.showQuestionMap);
+  const completionMessage = sanitizeString(raw.completionMessage, 1000);
 
   if (!Array.isArray(raw.questions) || raw.questions.length === 0) {
     return { ok: false, error: 'Ankette en az bir soru bulunmalıdır.' };
@@ -303,6 +307,8 @@ export function validateSurveyPayload(
       collectDemographics,
       isActive,
       isFeatured,
+      showQuestionMap,
+      completionMessage,
       questions,
     },
   };

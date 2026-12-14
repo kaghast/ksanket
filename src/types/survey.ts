@@ -33,6 +33,8 @@ export interface Survey {
   collectDemographics: boolean;
   isActive: boolean;
   isFeatured: boolean;
+  showQuestionMap: boolean;
+  completionMessage: string;
   questions: SurveyQuestion[];
   createdAt: string;
   updatedAt: string;
@@ -41,6 +43,17 @@ export interface Survey {
 
 export type AnswerValue = string | number | boolean | string[] | null;
 
+export interface ParticipantMeta {
+  ip: string;
+  location: string;
+  country: string;
+  city: string;
+  device: string;
+  os: string;
+  browser: string;
+  timezone?: string;
+}
+
 export interface SurveyResponseRecord {
   id: string;
   surveyId: string;
@@ -48,6 +61,7 @@ export interface SurveyResponseRecord {
   answers: Record<string, AnswerValue>;
   durationSeconds: number;
   submittedAt: string;
+  meta?: ParticipantMeta;
 }
 
 export interface SurveyDraft {
@@ -93,6 +107,13 @@ export interface DemographicBreakdown {
   occupation: OptionStat[];
 }
 
+export interface TechnicalBreakdown {
+  devices: OptionStat[];
+  browsers: OptionStat[];
+  operatingSystems: OptionStat[];
+  locations: OptionStat[];
+}
+
 export interface SurveyAnalytics {
   survey: Survey;
   totalResponses: number;
@@ -100,6 +121,7 @@ export interface SurveyAnalytics {
   completionRate: number;
   dailyTrend: Array<{ date: string; count: number }>;
   demographics: DemographicBreakdown | null;
+  technical: TechnicalBreakdown;
   questions: QuestionAnalytics[];
   recentResponses: SurveyResponseRecord[];
 }
