@@ -367,6 +367,21 @@ async function startServer() {
     }
   }
 
+  // Global error handler so unexpected errors return JSON instead of dropping the socket
+  app.use(
+    (
+      err: unknown,
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction
+    ) => {
+      console.error('[AnketMetrik] Sunucu hatası:', err);
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'Sunucu tarafında beklenmeyen bir hata oluştu.' });
+      }
+    }
+  );
+
   const httpServer = app.listen(PORT, '0.0.0.0', () => {
     console.log(`[AnketMetrik] Sunucu http://0.0.0.0:${PORT} adresinde hazır.`);
   });

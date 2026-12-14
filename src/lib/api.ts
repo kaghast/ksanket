@@ -3,7 +3,7 @@ import type { AnswerValue, Survey, SurveyAnalytics } from '../types/survey';
 export interface AuthStatus {
   authenticated: boolean;
   needsSetup: boolean;
-  storage: 'mongodb' | 'file';
+  storage: 'sqlite';
 }
 
 export interface SurveyInputPayload {
@@ -15,6 +15,14 @@ export interface SurveyInputPayload {
   isActive: boolean;
   isFeatured: boolean;
   questions: Survey['questions'];
+}
+
+async function safeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(input, init);
+  } catch {
+    throw new Error('Sunucuya ulaşılamadı. Bağlantınızı kontrol edip tekrar deneyin.');
+  }
 }
 
 async function parseJsonSafe<T>(res: Response): Promise<T> {
@@ -37,14 +45,14 @@ function authHeaders(token: string | null): Record<string, string> {
 
 export const api = {
   async getAuthStatus(token: string | null): Promise<AuthStatus> {
-    const res = await fetch('/api/auth/status', {
+    const res = await safeFetch('/api/auth/status', {
       headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     });
     return parseJsonSafe<AuthStatus>(res);
   },
 
   async setupAdmin(password: string): Promise<{ token: string; expiresAt: number }> {
-    const res = await fetch('/api/auth/setup', {
+    const res = await safeFetch('/api/auth/setup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password }),
@@ -53,7 +61,7 @@ export const api = {
   },
 
   async loginAdmin(password: string): Promise<{ token: string; expiresAt: number }> {
-    const res = await fetch('/api/auth/login', {
+    const res = await safeFetch('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ password }),
@@ -63,20 +71,20 @@ export const api = {
 
   async logoutAdmin(token: string | null): Promise<void> {
     if (!token) return;
-    await fetch('/api/auth/logout', {
+    await safeFetch('/api/auth/logout', {
       method: 'POST',
       headers: { Authorization: `Bearer ${token}` },
     }).catch(() => {});
   },
 
   async listPublicSurveys(): Promise<Survey[]> {
-    const res = await fetch('/api/surveys');
+    const res = await safeFetch('/api/surveys');
     const data = await parseJsonSafe<{ surveys: Survey[] }>(res);
     return data.surveys;
   },
 
   async getPublicSurvey(id: string): Promise<Survey> {
-    const res = await fetch(`/api/surveys/${encodeURIComponent(id)}`);
+    const res = await safeFetch(`/api/surveys/${encodeURIComponent(id)}`);
     const data = await parseJsonSafe<{ survey: Survey }>(res);
     return data.survey;
   },
@@ -85,7 +93,7 @@ export const api = {
     surveyId: string,
     payload: { sessionId: string; answers: Record<string, AnswerValue>; durationSeconds: number }
   ): Promise<{ ok: boolean; responseId: string; submittedAt: string }> {
-    const res = await fetch(`/api/surveys/${encodeURIComponent(surveyId)}/responses`, {
+    const res = await safeFetch(`/api/surveys/${encodeURIComponent(surveyId)}/responses`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -94,7 +102,7 @@ export const api = {
   },
 
   async listAdminSurveys(token: string): Promise<Survey[]> {
-    const res = await fetch('/api/admin/surveys', {
+    const res = await safeFetch('/api/admin/surveys', {
       headers: { Authorization: `Bearer ${token}` },
     });
     const data = await parseJsonSafe<{ surveys: Survey[] }>(res);
@@ -102,7 +110,7 @@ export const api = {
   },
 
   async createSurvey(token: string, payload: SurveyInputPayload): Promise<Survey> {
-    const res = await fetch('/api/admin/surveys', {
+    const res = await safeFetch('/api/admin/surveys', {
       method: 'POST',
       headers: authHeaders(token),
       body: JSON.stringify(payload),
@@ -112,7 +120,7 @@ export const api = {
   },
 
   async updateSurvey(token: string, id: string, payload: SurveyInputPayload): Promise<Survey> {
-    const res = await fetch(`/api/admin/surveys/${encodeURIComponent(id)}`, {
+    const res = await safeFetch(`/api/admin/surveys/${encodeURIComponent(id)}`, {
       method: 'PUT',
       headers: authHeaders(token),
       body: JSON.stringify(payload),
@@ -122,7 +130,7 @@ export const api = {
   },
 
   async deleteSurvey(token: string, id: string): Promise<void> {
-    const res = await fetch(`/api/admin/surveys/${encodeURIComponent(id)}`, {
+    const res = await safeFetch(`/api/admin/surveys/${encodeURIComponent(id)}`, {
       method: 'DELETE',
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -130,7 +138,7 @@ export const api = {
   },
 
   async getSurveyAnalytics(token: string, id: string): Promise<SurveyAnalytics> {
-    const res = await fetch(`/api/admin/surveys/${encodeURIComponent(id)}/analytics`, {
+    const res = await safeFetch(`/api/admin/surveys/${encodeURIComponent(id)}/analytics`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     const data = await parseJsonSafe<{ analytics: SurveyAnalytics }>(res);
@@ -138,7 +146,7 @@ export const api = {
   },
 
   async downloadSurveyExcel(token: string, id: string, fileSlug: string): Promise<void> {
-    const res = await fetch(`/api/admin/surveys/${encodeURIComponent(id)}/export`, {
+    const res = await safeFetch(`/api/admin/surveys/${encodeURIComponent(id)}/export`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!res.ok) {

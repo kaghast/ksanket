@@ -22,6 +22,7 @@ import { api } from '../lib/api';
 
 interface SurveyRunnerProps {
   survey: Survey;
+  previewMode?: boolean;
   onExit: () => void;
   onSubmitted: () => void;
 }
@@ -310,9 +311,17 @@ const QuestionInput = memo(function QuestionInput({
   }
 });
 
-export function SurveyRunner({ survey, onExit, onSubmitted }: SurveyRunnerProps) {
-  // Initialize state ONCE from saved draft (if present) so questions never refresh or lose progress
-  const initialDraft = useMemo(() => loadSurveyDraft(survey.id), [survey.id]);
+export function SurveyRunner({
+  survey,
+  previewMode = false,
+  onExit,
+  onSubmitted,
+}: SurveyRunnerProps) {
+  // Initialize state ONCE from saved draft (disabled in previewMode)
+  const initialDraft = useMemo(
+    () => (previewMode ? null : loadSurveyDraft(survey.id)),
+    [survey.id, previewMode]
+  );
   const [resumedNotice, setResumedNotice] = useState<boolean>(() =>
     Boolean(
       initialDraft &&
@@ -337,9 +346,9 @@ export function SurveyRunner({ survey, onExit, onSubmitted }: SurveyRunnerProps)
   const currentQuestion = survey.questions[currentIndex];
   const progress = useMemo(() => calculateProgress(survey, answers), [survey, answers]);
 
-  // Persist draft automatically on every answer or step change (purely local, zero server load)
+  // Persist draft automatically on every answer or step change (disabled in previewMode)
   useEffect(() => {
-    if (submittedAt) return;
+    if (previewMode || submittedAt) return;
     saveSurveyDraft({
       surveyId: survey.id,
       sessionId: sessionIdRef.current,
@@ -348,7 +357,7 @@ export function SurveyRunner({ survey, onExit, onSubmitted }: SurveyRunnerProps)
       startedAt: startedAtRef.current,
       updatedAt: Date.now(),
     });
-  }, [survey.id, answers, currentIndex, submittedAt]);
+  }, [survey.id, answers, currentIndex, submittedAt, previewMode]);
 
   const handleAnswerChange = useCallback(
     (val: AnswerValue) => {
@@ -392,6 +401,10 @@ export function SurveyRunner({ survey, onExit, onSubmitted }: SurveyRunnerProps)
   };
 
   const handleSaveAndExit = () => {
+    if (previewMode) {
+      onExit();
+      return;
+    }
     saveSurveyDraft({
       surveyId: survey.id,
       sessionId: sessionIdRef.current,
@@ -416,6 +429,11 @@ export function SurveyRunner({ survey, onExit, onSubmitted }: SurveyRunnerProps)
       setErrorMessage(
         `${firstMissingIndex + 1}. soru zorunludur. Lütfen yanıtladıktan sonra gönderin.`
       );
+      return;
+    }
+
+    if (previewMode) {
+      setSubmittedAt(new Date().toISOString());
       return;
     }
 
@@ -450,22 +468,38 @@ export function SurveyRunner({ survey, onExit, onSubmitted }: SurveyRunnerProps)
           <CheckCircle2 className="w-6 h-6" aria-hidden="true" />
         </div>
         <h2 className="mt-4 text-2xl font-semibold text-[#111827]">
-          Yanıtınız Başarıyla Kaydedildi
+          {previewMode ? 'Ön İzleme Tamamlandı' : 'Yanıtınız Başarıyla Kaydedildi'}
         </h2>
         <p className="mt-2 text-sm text-[#4B5563] leading-relaxed">
-          "{survey.title}" anketine katılımınız için teşekkür ederiz. Verileriniz raporlama
-          sistemine aktarıldı.
+          {previewMode
+            ? 'Katılımcılar anketi tamamladığında bu onay ekranını görecektir. Ön izleme yanıtları veritabanına kaydedilmez.'
+            : `"${survey.title}" anketine katılımınız için teşekkür ederiz. Verileriniz raporlama sistemine aktarıldı.`}
         </p>
         <p className="mt-3 text-xs font-mono tabular-nums text-[#6B7280]">
-          Kayıt zamanı: {new Date(submittedAt).toLocaleString('tr-TR')}
+          {previewMode
+            ? 'Ön izleme oturumu'
+            : `Kayıt zamanı: ${new Date(submittedAt).toLocaleString('tr-TR')}`}
         </p>
-        <div className="mt-8 flex items-center justify-center">
+        <div className="mt-8 flex items-center justify-center gap-3">
+          {previewMode && (
+            <button
+              type="button"
+              onClick={() => {
+                setSubmittedAt(null);
+                setAnswers({});
+                setCurrentIndex(0);
+              }}
+              className="px-4 py-2.5 min-h-[44px] text-sm font-medium border border-[#E2E5EB] text-[#111827] rounded-lg hover:bg-[#F3F4F6] transition-colors cursor-pointer"
+            >
+              Ön İzlemeyi Tekrarla
+            </button>
+          )}
           <button
             type="button"
             onClick={onExit}
             className="px-5 py-2.5 min-h-[44px] text-sm font-medium bg-[#1E3A5F] text-white rounded-lg hover:bg-[#162C49] transition-colors cursor-pointer"
           >
-            Anket Listesine Dön
+            {previewMode ? 'Tasarım Ekranına Dön' : 'Anasayfaya Dön'}
           </button>
         </div>
       </div>
@@ -475,7 +509,26 @@ export function SurveyRunner({ survey, onExit, onSubmitted }: SurveyRunnerProps)
   const isLastStep = currentIndex === survey.questions.length - 1;
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+    <div className="space-y-4">
+      {previewMode && (
+        <div className="bg-white border border-[#1E3A5F] rounded-xl px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs sm:text-sm text-[#111827]">
+            <span className="font-semibold text-[#1E3A5F]">Katılımcı Ön İzleme Modu</span>
+            <span className="text-[#6B7280] ml-2">
+              Katılımcıların göreceği gerçek ekran. Verilen yanıtlar kaydedilmez.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onExit}
+            className="px-3.5 py-2 text-xs font-medium bg-[#1E3A5F] text-white rounded-lg hover:bg-[#162C49] transition-colors whitespace-nowrap cursor-pointer"
+          >
+            Tasarım Ekranına Dön
+          </button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
       {/* Main Question Bento Canvas (8 columns) */}
       <section className="lg:col-span-8 bg-white border border-[#E2E5EB] rounded-xl p-6 sm:p-8">
         {/* Top Context Row */}
@@ -486,7 +539,11 @@ export function SurveyRunner({ survey, onExit, onSubmitted }: SurveyRunnerProps)
             className="inline-flex items-center gap-1.5 text-sm font-medium text-[#4B5563] hover:text-[#111827] transition-colors cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" aria-hidden="true" />
-            {savedFeedback ? 'İlerleme kaydedildi...' : 'Kaydet ve Çık'}
+            {previewMode
+              ? 'Tasarıma Dön'
+              : savedFeedback
+                ? 'İlerleme kaydedildi...'
+                : 'Kaydet ve Çık'}
           </button>
 
           <div className="flex items-center gap-2 text-xs font-mono tabular-nums text-[#4B5563]">
@@ -672,6 +729,7 @@ export function SurveyRunner({ survey, onExit, onSubmitted }: SurveyRunnerProps)
           </p>
         </div>
       </aside>
+      </div>
     </div>
   );
 }

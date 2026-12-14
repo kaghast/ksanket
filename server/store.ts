@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import mongoose from 'mongoose';
+import { DatabaseSync } from 'node:sqlite';
 import type {
   AnswerValue,
   Survey,
@@ -10,94 +10,28 @@ import type {
 } from '../src/types/survey.ts';
 import type { ValidatedSurveyInput } from './security.ts';
 
-// ---------------------------------------------------------------------------
-// Mongoose Schemas (Production MongoDB Backend)
-// ---------------------------------------------------------------------------
+interface SurveyRow {
+  id: string;
+  title: string;
+  description: string;
+  is_permanent: number;
+  expires_at: string | null;
+  collect_demographics: number;
+  is_active: number;
+  is_featured: number;
+  questions_json: string;
+  created_at: string;
+  updated_at: string;
+  response_count?: number;
+}
 
-const QuestionSchema = new mongoose.Schema(
-  {
-    id: { type: String, required: true },
-    text: { type: String, required: true, maxlength: 400 },
-    description: { type: String, maxlength: 300 },
-    type: {
-      type: String,
-      required: true,
-      enum: [
-        'multiple_choice',
-        'open_ended',
-        'short_text',
-        'true_false',
-        'likert_3',
-        'likert_5',
-        'likert_10',
-        'rating',
-      ],
-    },
-    required: { type: Boolean, default: false },
-    options: [{ type: String }],
-    allowMultiple: { type: Boolean, default: false },
-    scaleMinLabel: { type: String },
-    scaleMaxLabel: { type: String },
-    isDemographic: { type: Boolean, default: false },
-    demographicKey: { type: String, enum: ['age', 'gender', 'occupation'] },
-  },
-  { _id: false }
-);
-
-const SurveySchema = new mongoose.Schema(
-  {
-    id: { type: String, required: true, unique: true, index: true },
-    title: { type: String, required: true, maxlength: 160 },
-    description: { type: String, default: '', maxlength: 1200 },
-    isPermanent: { type: Boolean, default: true },
-    expiresAt: { type: String, default: null },
-    collectDemographics: { type: Boolean, default: false },
-    isActive: { type: Boolean, default: true, index: true },
-    isFeatured: { type: Boolean, default: false, index: true },
-    questions: { type: [QuestionSchema], required: true },
-    createdAt: { type: String, required: true },
-    updatedAt: { type: String, required: true },
-  },
-  { versionKey: false }
-);
-
-const ResponseSchema = new mongoose.Schema(
-  {
-    id: { type: String, required: true, unique: true },
-    surveyId: { type: String, required: true, index: true },
-    sessionId: { type: String, required: true, index: true },
-    answers: { type: mongoose.Schema.Types.Mixed, required: true },
-    durationSeconds: { type: Number, default: 0 },
-    submittedAt: { type: String, required: true, index: true },
-  },
-  { versionKey: false }
-);
-
-ResponseSchema.index({ surveyId: 1, submittedAt: -1 });
-
-const AdminSettingSchema = new mongoose.Schema(
-  {
-    key: { type: String, required: true, unique: true },
-    value: { type: String, required: true },
-    updatedAt: { type: String, required: true },
-  },
-  { versionKey: false }
-);
-
-const SurveyModel = mongoose.models.Survey || mongoose.model('Survey', SurveySchema);
-const ResponseModel =
-  mongoose.models.SurveyResponse || mongoose.model('SurveyResponse', ResponseSchema);
-const AdminSettingModel =
-  mongoose.models.AdminSetting || mongoose.model('AdminSetting', AdminSettingSchema);
-
-// ---------------------------------------------------------------------------
-// Local File Fallback Schema (Zero-Overhead Preview Store — No Dummy Data)
-// ---------------------------------------------------------------------------
-
-interface LocalDatabase {
-  adminPasswordHash: string | null;
-  surveys: Survey[];
-  responses: SurveyResponseRecord[];
+interface ResponseRow {
+  id: string;
+  survey_id: string;
+  session_id: string;
+  answers_json: string;
+  duration_seconds: number;
+  submitted_at: string;
 }
 
 function resolveDataDir(): string {
@@ -110,18 +44,69 @@ function resolveDataDir(): string {
 
 function ensureConfinedDbPath(): { dataDir: string; dbFile: string } {
   const dataDir = resolveDataDir();
-  const dbFile = path.resolve(dataDir, 'survey-db.json');
+  const dbFile = path.resolve(dataDir, 'anketmetrik.db');
   if (!dbFile.startsWith(dataDir + path.sep)) {
-    throw new Error('Veri dosyası yolu izin verilen dizin dışında.');
+    throw new Error('SQLite veritabanı yolu izin verilen dizin dışında.');
   }
   return { dataDir, dbFile };
 }
 
+function mapSurveyRow(row: SurveyRow): Survey {
+  let questions: SurveyQuestion[] = [];
+  try {
+    const parsed = JSON.parse(row.questions_json);
+    if (Array.isArray(parsed)) questions = parsed as SurveyQuestion[];
+  } catch {
+    questions = [];
+  }
+
+  return {
+    id: row.id,
+    title: row.title,
+    description: row.description,
+    isPermanent: Boolean(row.is_permanent),
+    expiresAt: row.expires_at ?? null,
+    collectDemographics: Boolean(row.collect_demographics),
+    isActive: Boolean(row.is_active),
+    isFeatured: Boolean(row.is_featured),
+    questions,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    responseCount: typeof row.response_count === 'number' ? row.response_count : 0,
+  };
+}
+
+function mapResponseRow(row: ResponseRow): SurveyResponseRecord {
+  let answers: Record<string, AnswerValue> = {};
+  try {
+    const parsed = JSON.parse(row.answers_json);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      answers = parsed as Record<string, AnswerValue>;
+    }
+  } catch {
+    answers = {};
+  }
+
+  return {
+    id: row.id,
+    surveyId: row.survey_id,
+    sessionId: row.session_id,
+    answers,
+    durationSeconds: row.duration_seconds ?? 0,
+    submittedAt: row.submitted_at,
+  };
+}
+
 class SurveyStore {
-  private mode: 'mongodb' | 'file' = 'file';
-  private localDb: LocalDatabase = { adminPasswordHash: null, surveys: [], responses: [] };
+  private db: DatabaseSync | null = null;
   private cache = new Map<string, { value: unknown; expiresAt: number }>();
-  private writeLock: Promise<void> = Promise.resolve();
+
+  private requireDb(): DatabaseSync {
+    if (!this.db) {
+      throw new Error('SQLite veritabanı henüz başlatılmadı.');
+    }
+    return this.db;
+  }
 
   private getCached<T>(key: string): T | null {
     const entry = this.cache.get(key);
@@ -133,152 +118,102 @@ class SurveyStore {
     return entry.value as T;
   }
 
-  private setCached(key: string, value: unknown, ttlMs = 15000): void {
+  private setCached(key: string, value: unknown, ttlMs = 10000): void {
     this.cache.set(key, { value, expiresAt: Date.now() + ttlMs });
   }
 
-  private invalidateCache(prefix?: string): void {
-    if (!prefix) {
-      this.cache.clear();
-      return;
-    }
-    for (const key of this.cache.keys()) {
-      if (key.startsWith(prefix)) this.cache.delete(key);
-    }
+  private invalidateCache(): void {
+    this.cache.clear();
   }
 
   async init(): Promise<void> {
-    const mongoUri = process.env.MONGODB_URI?.trim();
-    if (mongoUri) {
-      const maxAttempts = 10;
-      let lastError: unknown = null;
-
-      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-        try {
-          await mongoose.connect(mongoUri, {
-            maxPoolSize: 10,
-            minPoolSize: 1,
-            serverSelectionTimeoutMS: 5000,
-            socketTimeoutMS: 30000,
-          });
-          this.mode = 'mongodb';
-          console.log('[AnketMetrik] MongoDB bağlantısı aktif.');
-          return;
-        } catch (err) {
-          lastError = err;
-          const waitMs = Math.min(5000, attempt * 1000);
-          console.warn(
-            `[AnketMetrik] MongoDB bağlantısı bekleniyor (${attempt}/${maxAttempts}), ${waitMs}ms sonra tekrar denenecek...`
-          );
-          if (attempt < maxAttempts) {
-            await new Promise((resolve) => setTimeout(resolve, waitMs));
-          }
-        }
-      }
-
-      // Never silently fall back to an empty local store when MONGODB_URI is configured
-      throw new Error(
-        `MongoDB bağlantısı ${maxAttempts} denemede kurulamadı. Veri kaybını önlemek için başlatma durduruldu: ${
-          lastError instanceof Error ? lastError.message : String(lastError)
-        }`
-      );
-    }
-
-    this.mode = 'file';
     const { dataDir, dbFile } = ensureConfinedDbPath();
     if (!fs.existsSync(dataDir)) {
       fs.mkdirSync(dataDir, { recursive: true });
     }
-    if (fs.existsSync(dbFile)) {
-      try {
-        const raw = fs.readFileSync(dbFile, 'utf8');
-        const parsed = JSON.parse(raw) as Partial<LocalDatabase>;
-        this.localDb = {
-          adminPasswordHash:
-            typeof parsed.adminPasswordHash === 'string' ? parsed.adminPasswordHash : null,
-          surveys: Array.isArray(parsed.surveys)
-            ? parsed.surveys.map((s) => ({ ...s, isFeatured: Boolean(s.isFeatured) }))
-            : [],
-          responses: Array.isArray(parsed.responses) ? parsed.responses : [],
-        };
-      } catch (err) {
-        // Backup corrupted file instead of overwriting user data silently
-        const backupPath = `${dbFile}.corrupt-${Date.now()}`;
-        try {
-          fs.copyFileSync(dbFile, backupPath);
-        } catch {
-          // Ignore backup error
-        }
-        console.error('[AnketMetrik] Yerel veritabanı okunamadı, yedek oluşturuldu:', err);
-        this.localDb = { adminPasswordHash: null, surveys: [], responses: [] };
-        await this.persistLocalDb();
-      }
-    } else {
-      this.localDb = { adminPasswordHash: null, surveys: [], responses: [] };
-      await this.persistLocalDb();
-    }
-    console.log(`[AnketMetrik] Yerel kalıcı depolama aktif: ${dbFile}`);
+
+    const db = new DatabaseSync(dbFile);
+    db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA foreign_keys = ON;
+      PRAGMA busy_timeout = 5000;
+
+      CREATE TABLE IF NOT EXISTS admin_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS surveys (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        is_permanent INTEGER NOT NULL DEFAULT 1,
+        expires_at TEXT,
+        collect_demographics INTEGER NOT NULL DEFAULT 0,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        is_featured INTEGER NOT NULL DEFAULT 0,
+        questions_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS responses (
+        id TEXT PRIMARY KEY,
+        survey_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        answers_json TEXT NOT NULL,
+        duration_seconds INTEGER NOT NULL DEFAULT 0,
+        submitted_at TEXT NOT NULL,
+        FOREIGN KEY (survey_id) REFERENCES surveys(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_surveys_public
+        ON surveys (is_active, is_featured, created_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_responses_survey_time
+        ON responses (survey_id, submitted_at DESC);
+    `);
+
+    this.db = db;
+    console.log(`[AnketMetrik] SQLite veritabanı hazır: ${dbFile}`);
   }
 
   async close(): Promise<void> {
-    await this.writeLock;
-    if (this.mode === 'mongodb' && mongoose.connection.readyState !== 0) {
-      await mongoose.disconnect();
+    if (this.db) {
+      try {
+        this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+      } catch {
+        // Ignore checkpoint error on shutdown
+      }
+      this.db.close();
+      this.db = null;
     }
   }
 
-  getStorageMode(): 'mongodb' | 'file' {
-    return this.mode;
-  }
-
-  private async persistLocalDb(): Promise<void> {
-    if (this.mode !== 'file') return;
-    const { dbFile } = ensureConfinedDbPath();
-    const tmpPath = `${dbFile}.tmp`;
-    const serialized = JSON.stringify(this.localDb, null, 2);
-
-    this.writeLock = this.writeLock.then(async () => {
-      await fs.promises.writeFile(tmpPath, serialized, 'utf8');
-      await fs.promises.rename(tmpPath, dbFile);
-    });
-    return this.writeLock;
+  getStorageMode(): 'sqlite' {
+    return 'sqlite';
   }
 
   // ---- Admin Password Hash Persistence ----
 
   async getAdminPasswordHash(): Promise<string | null> {
-    if (this.mode === 'mongodb') {
-      const doc = (await AdminSettingModel.findOne({ key: 'admin_password_hash' }).lean()) as {
-        value?: string;
-      } | null;
-      return doc?.value ?? null;
-    }
-    return this.localDb.adminPasswordHash;
+    const db = this.requireDb();
+    const row = db
+      .prepare('SELECT value FROM admin_settings WHERE key = ?')
+      .get('admin_password_hash') as { value?: string } | undefined;
+    return typeof row?.value === 'string' ? row.value : null;
   }
 
   async setAdminPasswordHashIfUnset(hash: string): Promise<boolean> {
-    if (this.mode === 'mongodb') {
-      try {
-        const res = await AdminSettingModel.updateOne(
-          { key: 'admin_password_hash' },
-          {
-            $setOnInsert: {
-              key: 'admin_password_hash',
-              value: hash,
-              updatedAt: new Date().toISOString(),
-            },
-          },
-          { upsert: true }
-        );
-        return res.upsertedCount > 0;
-      } catch {
-        return false;
-      }
-    }
-    if (this.localDb.adminPasswordHash) return false;
-    this.localDb.adminPasswordHash = hash;
-    await this.persistLocalDb();
-    return true;
+    const db = this.requireDb();
+    const result = db
+      .prepare(
+        'INSERT OR IGNORE INTO admin_settings (key, value, updated_at) VALUES (?, ?, ?)'
+      )
+      .run('admin_password_hash', hash, new Date().toISOString());
+    return Number(result.changes) > 0;
   }
 
   // ---- Surveys ----
@@ -288,64 +223,43 @@ class SurveyStore {
     return new Date(survey.expiresAt).getTime() < Date.now();
   }
 
-  // Public homepage lists ONLY active, non-expired surveys marked as featured (isFeatured: true)
+  // Public homepage lists ONLY active, non-expired surveys marked as featured (is_featured = 1)
   async listPublicSurveys(): Promise<Survey[]> {
     const cached = this.getCached<Survey[]>('public:surveys');
     if (cached) return cached;
 
-    let surveys: Survey[];
-    let countsMap = new Map<string, number>();
+    const db = this.requireDb();
+    const rows = db
+      .prepare(
+        `
+        SELECT s.*,
+               (SELECT COUNT(*) FROM responses r WHERE r.survey_id = s.id) AS response_count
+        FROM surveys s
+        WHERE s.is_active = 1 AND s.is_featured = 1
+        ORDER BY s.created_at DESC
+        `
+      )
+      .all() as unknown as SurveyRow[];
 
-    if (this.mode === 'mongodb') {
-      const docs = (await SurveyModel.find({ isActive: true, isFeatured: true })
-        .sort({ createdAt: -1 })
-        .lean()) as unknown as Survey[];
-      surveys = docs.filter((s) => !this.isSurveyExpired(s));
-
-      const agg = (await ResponseModel.aggregate([
-        { $group: { _id: '$surveyId', count: { $sum: 1 } } },
-      ])) as Array<{ _id: string; count: number }>;
-      countsMap = new Map(agg.map((item) => [item._id, item.count]));
-    } else {
-      surveys = this.localDb.surveys
-        .filter((s) => s.isActive && s.isFeatured && !this.isSurveyExpired(s))
-        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-
-      for (const r of this.localDb.responses) {
-        countsMap.set(r.surveyId, (countsMap.get(r.surveyId) ?? 0) + 1);
-      }
-    }
-
-    const enriched = surveys.map((s) => ({
-      ...s,
-      responseCount: countsMap.get(s.id) ?? 0,
-    }));
-    this.setCached('public:surveys', enriched, 10000);
-    return enriched;
+    const surveys = rows.map(mapSurveyRow).filter((s) => !this.isSurveyExpired(s));
+    this.setCached('public:surveys', surveys, 8000);
+    return surveys;
   }
 
   async listAllSurveysAdmin(): Promise<Survey[]> {
-    let surveys: Survey[];
-    let countsMap = new Map<string, number>();
+    const db = this.requireDb();
+    const rows = db
+      .prepare(
+        `
+        SELECT s.*,
+               (SELECT COUNT(*) FROM responses r WHERE r.survey_id = s.id) AS response_count
+        FROM surveys s
+        ORDER BY s.created_at DESC
+        `
+      )
+      .all() as unknown as SurveyRow[];
 
-    if (this.mode === 'mongodb') {
-      surveys = (await SurveyModel.find({}).sort({ createdAt: -1 }).lean()) as unknown as Survey[];
-      const agg = (await ResponseModel.aggregate([
-        { $group: { _id: '$surveyId', count: { $sum: 1 } } },
-      ])) as Array<{ _id: string; count: number }>;
-      countsMap = new Map(agg.map((item) => [item._id, item.count]));
-    } else {
-      surveys = [...this.localDb.surveys].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-      for (const r of this.localDb.responses) {
-        countsMap.set(r.surveyId, (countsMap.get(r.surveyId) ?? 0) + 1);
-      }
-    }
-
-    return surveys.map((s) => ({
-      ...s,
-      isFeatured: Boolean(s.isFeatured),
-      responseCount: countsMap.get(s.id) ?? 0,
-    }));
+    return rows.map(mapSurveyRow);
   }
 
   async getSurveyById(id: string): Promise<Survey | null> {
@@ -353,31 +267,53 @@ class SurveyStore {
     const cached = this.getCached<Survey>(cacheKey);
     if (cached) return cached;
 
-    let survey: Survey | null = null;
-    if (this.mode === 'mongodb') {
-      const doc = (await SurveyModel.findOne({ id }).lean()) as unknown as Survey | null;
-      if (doc) {
-        const count = await ResponseModel.countDocuments({ surveyId: id });
-        survey = { ...doc, isFeatured: Boolean(doc.isFeatured), responseCount: count };
-      }
-    } else {
-      const found = this.localDb.surveys.find((s) => s.id === id);
-      if (found) {
-        const count = this.localDb.responses.filter((r) => r.surveyId === id).length;
-        survey = { ...found, isFeatured: Boolean(found.isFeatured), responseCount: count };
-      }
-    }
+    const db = this.requireDb();
+    const row = db
+      .prepare(
+        `
+        SELECT s.*,
+               (SELECT COUNT(*) FROM responses r WHERE r.survey_id = s.id) AS response_count
+        FROM surveys s
+        WHERE s.id = ?
+        `
+      )
+      .get(id) as unknown as SurveyRow | undefined;
 
-    if (survey) {
-      this.setCached(cacheKey, survey, 10000);
-    }
+    if (!row) return null;
+    const survey = mapSurveyRow(row);
+    this.setCached(cacheKey, survey, 8000);
     return survey;
   }
 
   async createSurvey(input: ValidatedSurveyInput): Promise<Survey> {
+    const db = this.requireDb();
     const now = new Date().toISOString();
     const id = `srv_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
-    const survey: Survey = {
+
+    db.prepare(
+      `
+      INSERT INTO surveys (
+        id, title, description, is_permanent, expires_at,
+        collect_demographics, is_active, is_featured,
+        questions_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `
+    ).run(
+      id,
+      input.title,
+      input.description,
+      input.isPermanent ? 1 : 0,
+      input.expiresAt,
+      input.collectDemographics ? 1 : 0,
+      input.isActive ? 1 : 0,
+      input.isFeatured ? 1 : 0,
+      JSON.stringify(input.questions),
+      now,
+      now
+    );
+
+    this.invalidateCache();
+    return {
       id,
       title: input.title,
       description: input.description,
@@ -391,81 +327,50 @@ class SurveyStore {
       updatedAt: now,
       responseCount: 0,
     };
-
-    if (this.mode === 'mongodb') {
-      await SurveyModel.create(survey);
-    } else {
-      this.localDb.surveys.unshift(survey);
-      await this.persistLocalDb();
-    }
-
-    this.invalidateCache();
-    return survey;
   }
 
   async updateSurvey(id: string, input: ValidatedSurveyInput): Promise<Survey | null> {
+    const db = this.requireDb();
     const now = new Date().toISOString();
-    if (this.mode === 'mongodb') {
-      const updated = (await SurveyModel.findOneAndUpdate(
-        { id },
-        {
-          $set: {
-            title: input.title,
-            description: input.description,
-            isPermanent: input.isPermanent,
-            expiresAt: input.expiresAt,
-            collectDemographics: input.collectDemographics,
-            isActive: input.isActive,
-            isFeatured: input.isFeatured,
-            questions: input.questions,
-            updatedAt: now,
-          },
-        },
-        { new: true }
-      ).lean()) as unknown as Survey | null;
 
-      if (!updated) return null;
-      this.invalidateCache();
-      const count = await ResponseModel.countDocuments({ surveyId: id });
-      return { ...updated, isFeatured: Boolean(updated.isFeatured), responseCount: count };
-    }
+    const result = db
+      .prepare(
+        `
+        UPDATE surveys
+        SET title = ?,
+            description = ?,
+            is_permanent = ?,
+            expires_at = ?,
+            collect_demographics = ?,
+            is_active = ?,
+            is_featured = ?,
+            questions_json = ?,
+            updated_at = ?
+        WHERE id = ?
+        `
+      )
+      .run(
+        input.title,
+        input.description,
+        input.isPermanent ? 1 : 0,
+        input.expiresAt,
+        input.collectDemographics ? 1 : 0,
+        input.isActive ? 1 : 0,
+        input.isFeatured ? 1 : 0,
+        JSON.stringify(input.questions),
+        now,
+        id
+      );
 
-    const idx = this.localDb.surveys.findIndex((s) => s.id === id);
-    if (idx === -1) return null;
-    const prev = this.localDb.surveys[idx];
-    const updated: Survey = {
-      ...prev,
-      title: input.title,
-      description: input.description,
-      isPermanent: input.isPermanent,
-      expiresAt: input.expiresAt,
-      collectDemographics: input.collectDemographics,
-      isActive: input.isActive,
-      isFeatured: input.isFeatured,
-      questions: input.questions,
-      updatedAt: now,
-    };
-    this.localDb.surveys[idx] = updated;
-    await this.persistLocalDb();
+    if (Number(result.changes) === 0) return null;
     this.invalidateCache();
-    const count = this.localDb.responses.filter((r) => r.surveyId === id).length;
-    return { ...updated, responseCount: count };
+    return this.getSurveyById(id);
   }
 
   async deleteSurvey(id: string): Promise<boolean> {
-    if (this.mode === 'mongodb') {
-      const res = await SurveyModel.deleteOne({ id });
-      if (res.deletedCount === 0) return false;
-      await ResponseModel.deleteMany({ surveyId: id });
-      this.invalidateCache();
-      return true;
-    }
-
-    const prevLen = this.localDb.surveys.length;
-    this.localDb.surveys = this.localDb.surveys.filter((s) => s.id !== id);
-    if (this.localDb.surveys.length === prevLen) return false;
-    this.localDb.responses = this.localDb.responses.filter((r) => r.surveyId !== id);
-    await this.persistLocalDb();
+    const db = this.requireDb();
+    const result = db.prepare('DELETE FROM surveys WHERE id = ?').run(id);
+    if (Number(result.changes) === 0) return false;
     this.invalidateCache();
     return true;
   }
@@ -478,35 +383,44 @@ class SurveyStore {
     answers: Record<string, AnswerValue>,
     durationSeconds: number
   ): Promise<SurveyResponseRecord> {
-    const record: SurveyResponseRecord = {
-      id: `resp_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+    const db = this.requireDb();
+    const id = `resp_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
+    const submittedAt = new Date().toISOString();
+    const cleanDuration = Math.max(0, Math.min(86400, Math.round(durationSeconds)));
+
+    db.prepare(
+      `
+      INSERT INTO responses (
+        id, survey_id, session_id, answers_json, duration_seconds, submitted_at
+      ) VALUES (?, ?, ?, ?, ?, ?)
+      `
+    ).run(id, surveyId, sessionId, JSON.stringify(answers), cleanDuration, submittedAt);
+
+    this.invalidateCache();
+    return {
+      id,
       surveyId,
       sessionId,
       answers,
-      durationSeconds: Math.max(0, Math.min(86400, Math.round(durationSeconds))),
-      submittedAt: new Date().toISOString(),
+      durationSeconds: cleanDuration,
+      submittedAt,
     };
-
-    if (this.mode === 'mongodb') {
-      await ResponseModel.create(record);
-    } else {
-      this.localDb.responses.unshift(record);
-      await this.persistLocalDb();
-    }
-
-    this.invalidateCache();
-    return record;
   }
 
   async getResponsesForSurvey(surveyId: string): Promise<SurveyResponseRecord[]> {
-    if (this.mode === 'mongodb') {
-      return (await ResponseModel.find({ surveyId })
-        .sort({ submittedAt: -1 })
-        .lean()) as unknown as SurveyResponseRecord[];
-    }
-    return this.localDb.responses
-      .filter((r) => r.surveyId === surveyId)
-      .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt));
+    const db = this.requireDb();
+    const rows = db
+      .prepare(
+        `
+        SELECT id, survey_id, session_id, answers_json, duration_seconds, submitted_at
+        FROM responses
+        WHERE survey_id = ?
+        ORDER BY submitted_at DESC
+        `
+      )
+      .all(surveyId) as unknown as ResponseRow[];
+
+    return rows.map(mapResponseRow);
   }
 }
 

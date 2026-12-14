@@ -16,7 +16,7 @@ import { AnalyticsReport } from './AnalyticsReport';
 
 interface AdminDashboardProps {
   token: string;
-  storageMode: 'mongodb' | 'file';
+  storageMode: 'sqlite';
   initialCreateMode?: boolean;
   onCreateModeConsumed?: () => void;
   onLogout: () => void;
@@ -138,7 +138,7 @@ export function AdminDashboard({
   };
 
   const handleCopyShareLink = (id: string) => {
-    const url = `${window.location.origin}${window.location.pathname}?survey=${encodeURIComponent(id)}`;
+    const url = `${window.location.origin}/s/${encodeURIComponent(id)}`;
     navigator.clipboard?.writeText(url).catch(() => {});
     setCopiedId(id);
     setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 2000);
@@ -194,8 +194,8 @@ export function AdminDashboard({
         <div>
           <h1 className="text-2xl font-semibold text-[#111827]">Yönetici Paneli</h1>
           <p className="mt-1 text-xs font-mono text-[#6B7280]">
-            Depolama: {storageMode === 'mongodb' ? 'MongoDB' : 'Yerel Dosya Veritabanı'} ·{' '}
-            {surveys.length} kayıtlı anket
+            Depolama: {storageMode === 'sqlite' ? 'SQLite' : storageMode} · {surveys.length} kayıtlı
+            anket
           </p>
         </div>
 

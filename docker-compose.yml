@@ -10,29 +10,11 @@ services:
       NODE_ENV: production
       PORT: 3000
       DATA_DIR: /app/data
-      MONGODB_URI: ${MONGODB_URI:-mongodb://mongodb:27017/anketmetrik}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       SESSION_SECRET: ${SESSION_SECRET:-}
       CORS_ORIGIN: ${CORS_ORIGIN:-}
     volumes:
       - app_data:/app/data
-    depends_on:
-      mongodb:
-        condition: service_healthy
-
-  mongodb:
-    image: mongo:7
-    restart: unless-stopped
-    environment:
-      MONGO_INITDB_DATABASE: anketmetrik
-    volumes:
-      - mongo_data:/data/db
-    healthcheck:
-      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
-      interval: 15s
-      timeout: 5s
-      retries: 5
 
 volumes:
   app_data:
-  mongo_data:

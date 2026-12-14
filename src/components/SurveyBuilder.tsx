@@ -1,8 +1,11 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  Check,
+  Copy,
+  Eye,
   Plus,
   Save,
   Trash2,
@@ -16,6 +19,7 @@ import {
   QUESTION_TYPE_LABELS,
 } from '../types/survey';
 import type { SurveyInputPayload } from '../lib/api';
+import { SurveyRunner } from './SurveyRunner';
 
 interface SurveyBuilderProps {
   initialSurvey: Survey | null;
@@ -90,6 +94,54 @@ export function SurveyBuilder({
     return [createEmptyQuestion('multiple_choice')];
   });
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [previewing, setPreviewing] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
+
+  const previewSurvey: Survey = useMemo(
+    () => ({
+      id: initialSurvey?.id ?? 'preview_draft',
+      title: title.trim() || 'Adsız Anket (Ön İzleme)',
+      description: description.trim(),
+      isPermanent,
+      expiresAt: isPermanent || !expiresAtLocal ? null : new Date(expiresAtLocal).toISOString(),
+      collectDemographics,
+      isActive,
+      isFeatured,
+      questions: questions.map((q, idx) => ({
+        ...q,
+        text: q.text.trim() || `${idx + 1}. Soru (Taslak)`,
+        options:
+          q.type === 'multiple_choice'
+            ? (q.options ?? []).map((o, oIdx) => o.trim() || `Seçenek ${oIdx + 1}`)
+            : undefined,
+      })),
+      createdAt: initialSurvey?.createdAt ?? new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      responseCount: initialSurvey?.responseCount ?? 0,
+    }),
+    [
+      initialSurvey,
+      title,
+      description,
+      isPermanent,
+      expiresAtLocal,
+      collectDemographics,
+      isActive,
+      isFeatured,
+      questions,
+    ]
+  );
+
+  const publicShareUrl = initialSurvey
+    ? `${window.location.origin}/s/${encodeURIComponent(initialSurvey.id)}`
+    : null;
+
+  const handleCopyPublicUrl = () => {
+    if (!publicShareUrl) return;
+    navigator.clipboard?.writeText(publicShareUrl).catch(() => {});
+    setLinkCopied(true);
+    setTimeout(() => setLinkCopied(false), 2000);
+  };
 
   const handleToggleDemographics = (enabled: boolean) => {
     setCollectDemographics(enabled);
@@ -236,6 +288,17 @@ export function SurveyBuilder({
     await onSave(payload);
   };
 
+  if (previewing) {
+    return (
+      <SurveyRunner
+        survey={previewSurvey}
+        previewMode
+        onExit={() => setPreviewing(false)}
+        onSubmitted={() => {}}
+      />
+    );
+  }
+
   return (
     <form onSubmit={handleSubmit} className="space-y-6">
       {/* Header Row */}
@@ -256,15 +319,54 @@ export function SurveyBuilder({
           </div>
         </div>
 
-        <button
-          type="submit"
-          disabled={saving}
-          className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[44px] text-sm font-medium bg-[#1E3A5F] text-white rounded-lg hover:bg-[#162C49] disabled:opacity-60 transition-colors cursor-pointer"
-        >
-          <Save className="w-4 h-4" aria-hidden="true" />
-          {saving ? 'Kaydediliyor...' : 'Anketi Kaydet'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setPreviewing(true)}
+            className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] text-sm font-medium bg-white border border-[#1E3A5F] text-[#1E3A5F] rounded-lg hover:bg-[#EEF2F7] transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Eye className="w-4 h-4" aria-hidden="true" />
+            Katılımcı Ön İzleme
+          </button>
+
+          <button
+            type="submit"
+            disabled={saving}
+            className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[44px] text-sm font-medium bg-[#1E3A5F] text-white rounded-lg hover:bg-[#162C49] disabled:opacity-60 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Save className="w-4 h-4" aria-hidden="true" />
+            {saving ? 'Kaydediliyor...' : 'Anketi Kaydet'}
+          </button>
+        </div>
       </div>
+
+      {publicShareUrl && (
+        <div className="bg-white border border-[#E2E5EB] rounded-xl px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-[#374151]">Katılımcı Paylaşım Bağlantısı</p>
+            <p className="mt-0.5 text-xs font-mono text-[#1E3A5F] truncate">{publicShareUrl}</p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleCopyPublicUrl}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#F8F9FB] border border-[#E2E5EB] text-[#111827] rounded-lg hover:border-[#1E3A5F] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              {linkCopied ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-[#15803D]" aria-hidden="true" />
+                  Kopyalandı
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                  Linki Kopyala
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
 
       {(validationError || error) && (
         <div

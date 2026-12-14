@@ -1,5 +1,5 @@
-# Coolify-ready production multi-stage Dockerfile for AnketMetrik
-# Uses node:22-slim (glibc) so Vite 8 (Rolldown), Tailwind CSS v4 (Oxide), and LightningCSS native binaries work reliably.
+# Coolify-ready production multi-stage Dockerfile for AnketMetrik (SQLite)
+# Uses node:22-slim (glibc + built-in node:sqlite, zero native C++ build tools needed).
 FROM node:22-slim AS builder
 
 WORKDIR /app
